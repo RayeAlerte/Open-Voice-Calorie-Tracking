@@ -1,9 +1,11 @@
 import re
 import tkinter as tk
+from tkinter import messagebox
 import customtkinter as ctk
 import threading
 import requests
 import json
+import sys
 from faster_whisper import WhisperModel
 import sounddevice as sd
 import numpy as np
@@ -753,6 +755,8 @@ class CalorieTrackerApp(ctk.CTk):
         if success:
             self.status_label.configure(text="Meal saved to log.")
             self.refresh_history_panel()
+            self.recording = False
+            self.record_btn.configure(text="● Record Meal", fg_color="#d32f2f")
 
             self.conversation_history = []
             self.current_ingredients = []
@@ -770,6 +774,50 @@ class CalorieTrackerApp(ctk.CTk):
             ).pack(anchor="w", pady=4)
             self._update_goal_progress_ui()
 
+
+def validate_startup_options():
+    """
+    Validate options.json + USDA API key before starting the UI.
+    Returns: (is_valid: bool, errors: list[str])
+    """
+    opts = AppOptions()
+    ok, errors = opts.validate()
+    if not ok:
+        return False, errors
+
+    key = (opts.usda_api_key or "").strip()
+    try:
+        res = requests.get(
+            "https://api.nal.usda.gov/fdc/v1/foods/search",
+            params={"api_key": key, "query": "apple", "pageSize": 1},
+            timeout=6,
+        )
+        if res.status_code != 200:
+            return False, [f"USDA API key check failed (HTTP {res.status_code})."]
+        payload = res.json()
+        if isinstance(payload, dict) and payload.get("error"):
+            return False, [f"USDA API key rejected: {payload.get('error')}"]
+    except requests.RequestException as exc:
+        return False, [f"Could not validate USDA key online: {exc}"]
+    except ValueError:
+        return False, ["USDA validation response could not be parsed as JSON."]
+
+    return True, []
+
+
 if __name__ == "__main__":
+    is_valid, startup_errors = validate_startup_options()
+    if not is_valid:
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showerror(
+            "Invalid options",
+            "Application startup blocked due to invalid configuration:\n\n"
+            + "\n".join(f"- {e}" for e in startup_errors)
+            + "\n\nPlease fix options.json and relaunch.",
+        )
+        root.destroy()
+        sys.exit(1)
+
     app = CalorieTrackerApp()
     app.mainloop()

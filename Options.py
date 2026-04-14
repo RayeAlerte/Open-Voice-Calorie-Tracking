@@ -1,5 +1,6 @@
 import json
 import os
+import re
 
 
 class AppOptions:
@@ -62,4 +63,45 @@ class AppOptions:
         }
         with open(self.filename, "w") as f:
             json.dump(data, f, indent=4)
+
+    def validate(self):
+        """
+        Validate local options shape/values (does not call external APIs).
+        Returns: (is_valid: bool, errors: list[str])
+        """
+        errors = []
+
+        key = (self.usda_api_key or "").strip()
+        if not key:
+            errors.append("USDA API key is missing in options.json.")
+        elif not re.fullmatch(r"[A-Za-z0-9_-]{20,}", key):
+            errors.append("USDA API key format looks invalid (expected long token-like string).")
+
+        try:
+            goal = float(self.daily_calorie_goal)
+            if goal <= 0:
+                errors.append("Daily calorie goal must be greater than 0.")
+        except (TypeError, ValueError):
+            errors.append("Daily calorie goal must be numeric.")
+
+        required = ("carbs", "fat", "protein")
+        values = {}
+        for k in required:
+            if k not in self.macro_split:
+                errors.append(f"Macro split missing '{k}'.")
+                continue
+            try:
+                values[k] = float(self.macro_split[k])
+            except (TypeError, ValueError):
+                errors.append(f"Macro '{k}' must be numeric.")
+                continue
+            if values[k] < 0 or values[k] > 100:
+                errors.append(f"Macro '{k}' must be between 0 and 100.")
+
+        if len(values) == 3:
+            total = round(values["carbs"] + values["fat"] + values["protein"], 1)
+            if abs(total - 100.0) > 0.1:
+                errors.append(f"Macro split must total 100.0 (currently {total:.1f}).")
+
+        return (len(errors) == 0, errors)
 
