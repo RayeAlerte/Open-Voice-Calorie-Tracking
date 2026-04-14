@@ -22,7 +22,7 @@ class CalorieTrackerApp(ctk.CTk):
         super().__init__()
 
         self.title("Open Source Calorie Tracker (Local AI)")
-        self.geometry("960x720")
+        self.geometry("960x1200")
         self.minsize(720, 560)
         self.configure(fg_color=("gray97", "gray10"))
         
@@ -64,29 +64,32 @@ class CalorieTrackerApp(ctk.CTk):
     def _clamp(self, v, lo, hi):
         return max(lo, min(hi, v))
 
-    def _today_saved_calories(self):
+    def _today_saved_totals(self):
         from datetime import datetime
 
         today = datetime.now().strftime("%Y-%m-%d")
-        total = 0.0
+        totals = {"calories": 0.0, "protein": 0.0, "carbs": 0.0, "fat": 0.0}
         for entry in self.db.load_all():
             ts = str(entry.get("timestamp", ""))
             if not ts.startswith(today):
                 continue
             macros = entry.get("total_macros") or {}
-            try:
-                total += float(macros.get("calories", 0) or 0)
-            except (TypeError, ValueError):
-                pass
-        return total
+            for key in ("calories", "protein", "carbs", "fat"):
+                try:
+                    totals[key] += float(macros.get(key, 0) or 0)
+                except (TypeError, ValueError):
+                    pass
+        return totals
 
-    def _current_preview_calories(self):
+    def _current_preview_totals(self):
+        totals = {"calories": 0.0, "protein": 0.0, "carbs": 0.0, "fat": 0.0}
         if self.current_meal_data and isinstance(self.current_meal_data, dict):
-            try:
-                return float(self.current_meal_data.get("calories", 0) or 0)
-            except (TypeError, ValueError):
-                return 0.0
-        return 0.0
+            for key in ("calories", "protein", "carbs", "fat"):
+                try:
+                    totals[key] = float(self.current_meal_data.get(key, 0) or 0)
+                except (TypeError, ValueError):
+                    totals[key] = 0.0
+        return totals
 
     def _progress_color(self, today_total, goal):
         if goal <= 0:
@@ -102,17 +105,40 @@ class CalorieTrackerApp(ctk.CTk):
 
     def _update_goal_progress_ui(self):
         goal = float(self.goal_calories_var.get() or 0)
-        saved = self._today_saved_calories()
-        preview = self._current_preview_calories()
-        today_total = saved + preview
+        saved = self._today_saved_totals()
+        preview = self._current_preview_totals()
+        totals = {k: saved[k] + preview[k] for k in ("calories", "protein", "carbs", "fat")}
+        today_total = totals["calories"]
 
         color = self._progress_color(today_total, goal)
         self._preview_calorie_value.configure(text_color=color)
 
         if hasattr(self, "_today_progress_value"):
+            cal_pct = (today_total / goal * 100.0) if goal > 0 else 0.0
             self._today_progress_value.configure(
-                text=f"{today_total:.1f} / {goal:.1f} kcal",
+                text=f"Calories {today_total:.1f} / {goal:.1f} kcal ({cal_pct:.1f}%)",
                 text_color=color,
+            )
+
+        carb_goal_g = (goal * (float(self.macro_carbs_var.get() or 0) / 100.0) / 4.0) if goal > 0 else 0.0
+        fat_goal_g = (goal * (float(self.macro_fat_var.get() or 0) / 100.0) / 9.0) if goal > 0 else 0.0
+        protein_goal_g = (goal * (float(self.macro_protein_var.get() or 0) / 100.0) / 4.0) if goal > 0 else 0.0
+
+        if hasattr(self, "_protein_progress_value"):
+            p_pct = (totals["protein"] / protein_goal_g * 100.0) if protein_goal_g > 0 else 0.0
+            c_pct = (totals["carbs"] / carb_goal_g * 100.0) if carb_goal_g > 0 else 0.0
+            f_pct = (totals["fat"] / fat_goal_g * 100.0) if fat_goal_g > 0 else 0.0
+            self._protein_progress_value.configure(
+                text=f"Protein {totals['protein']:.1f}g / {protein_goal_g:.1f}g ({p_pct:.1f}%)",
+                text_color="#1976d2",
+            )
+            self._carbs_progress_value.configure(
+                text=f"Carbs {totals['carbs']:.1f}g / {carb_goal_g:.1f}g ({c_pct:.1f}%)",
+                text_color="#ef6c00",
+            )
+            self._fat_progress_value.configure(
+                text=f"Fat {totals['fat']:.1f}g / {fat_goal_g:.1f}g ({f_pct:.1f}%)",
+                text_color="#8e24aa",
             )
 
         # Update any meal cards' calorie colors to match day progress
@@ -155,6 +181,10 @@ class CalorieTrackerApp(ctk.CTk):
                 self._macro_fat_entry.insert(0, f"{self.macro_fat_var.get():.1f}")
                 self._macro_protein_entry.delete(0, "end")
                 self._macro_protein_entry.insert(0, f"{self.macro_protein_var.get():.1f}")
+            if hasattr(self, "_macro_carbs_slider"):
+                self._macro_carbs_slider.set(float(self.macro_carbs_var.get()))
+                self._macro_fat_slider.set(float(self.macro_fat_var.get()))
+                self._macro_protein_slider.set(float(self.macro_protein_var.get()))
 
             self.options.macro_split = {
                 "carbs": float(self.macro_carbs_var.get()),
@@ -162,6 +192,7 @@ class CalorieTrackerApp(ctk.CTk):
                 "protein": float(self.macro_protein_var.get()),
             }
             self.options.save()
+            self._update_goal_progress_ui()
         finally:
             self._goal_sync_lock = False
 
@@ -235,7 +266,7 @@ class CalorieTrackerApp(ctk.CTk):
         macro_row.pack(fill="x", pady=(8, 6))
         ctk.CTkLabel(
             macro_row,
-            text=f"P {p:.1f} g   ·   C {c_:.1f} g   ·   F {f:.1f} g",
+            text=f"Protein {p:.1f} g   ·   Carbs {c_:.1f} g   ·   Fat {f:.1f} g",
             font=("Arial", 12),
             anchor="center",
         ).pack()
@@ -327,7 +358,7 @@ class CalorieTrackerApp(ctk.CTk):
 
         self._preview_macro_row = ctk.CTkLabel(
             preview_shell,
-            text="P — g   ·   C — g   ·   F — g",
+            text="Protein — g   ·   Carbs — g   ·   Fat — g",
             font=("Arial", 13),
             text_color=("gray35", "gray70"),
         )
@@ -397,13 +428,50 @@ class CalorieTrackerApp(ctk.CTk):
             anchor="w", padx=14, pady=(12, 0)
         )
 
+        progress_row = ctk.CTkFrame(goal_panel, fg_color="transparent")
+        progress_row.pack(fill="x", padx=14, pady=(6, 10))
+        progress_row.grid_columnconfigure(0, weight=1)
+        progress_row.grid_columnconfigure(1, weight=1)
+
         self._today_progress_value = ctk.CTkLabel(
-            goal_panel,
-            text=f"0.0 / {float(self.goal_calories_var.get() or 0):.1f} kcal",
+            progress_row,
+            text=f"Calories 0.0 / {float(self.goal_calories_var.get() or 0):.1f} kcal (0.0%)",
             font=("Arial", 13, "bold"),
             text_color="#2e7d32",
+            anchor="w",
+            justify="left",
         )
-        self._today_progress_value.pack(anchor="w", padx=14, pady=(4, 10))
+        self._today_progress_value.grid(row=0, column=0, sticky="nw", padx=(0, 12))
+
+        macro_progress = ctk.CTkFrame(progress_row, fg_color="transparent")
+        macro_progress.grid(row=0, column=1, sticky="ne")
+        self._protein_progress_value = ctk.CTkLabel(
+            macro_progress,
+            text="Protein 0.0g / 0.0g (0.0%)",
+            font=("Arial", 12, "bold"),
+            text_color="#1976d2",
+            anchor="e",
+            justify="right",
+        )
+        self._protein_progress_value.pack(anchor="e")
+        self._carbs_progress_value = ctk.CTkLabel(
+            macro_progress,
+            text="Carbs 0.0g / 0.0g (0.0%)",
+            font=("Arial", 12, "bold"),
+            text_color="#ef6c00",
+            anchor="e",
+            justify="right",
+        )
+        self._carbs_progress_value.pack(anchor="e")
+        self._fat_progress_value = ctk.CTkLabel(
+            macro_progress,
+            text="Fat 0.0g / 0.0g (0.0%)",
+            font=("Arial", 12, "bold"),
+            text_color="#8e24aa",
+            anchor="e",
+            justify="right",
+        )
+        self._fat_progress_value.pack(anchor="e")
 
         cal_row = ctk.CTkFrame(goal_panel, fg_color="transparent")
         cal_row.pack(fill="x", padx=14, pady=(0, 10))
@@ -726,7 +794,7 @@ class CalorieTrackerApp(ctk.CTk):
         self._preview_calorie_value.configure(text=str(int(round(cals))))
         p, c_, f = data.get("protein", 0), data.get("carbs", 0), data.get("fat", 0)
         self._preview_macro_row.configure(
-            text=f"P {p:.1f} g   ·   C {c_:.1f} g   ·   F {f:.1f} g"
+            text=f"Protein {p:.1f} g   ·   Carbs {c_:.1f} g   ·   Fat {f:.1f} g"
         )
 
         self._clear_ingredient_rows()
@@ -764,7 +832,7 @@ class CalorieTrackerApp(ctk.CTk):
             self.save_btn.configure(state="disabled")
 
             self._preview_calorie_value.configure(text="—")
-            self._preview_macro_row.configure(text="P — g   ·   C — g   ·   F — g")
+            self._preview_macro_row.configure(text="Protein — g   ·   Carbs — g   ·   Fat — g")
             self._clear_ingredient_rows()
             ctk.CTkLabel(
                 self._preview_ingredients_frame,
