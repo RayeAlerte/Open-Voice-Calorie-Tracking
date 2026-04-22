@@ -81,16 +81,6 @@ class CalorieTrackerApp(ctk.CTk):
                     pass
         return totals
 
-    def _current_preview_totals(self):
-        totals = {"calories": 0.0, "protein": 0.0, "carbs": 0.0, "fat": 0.0}
-        if self.current_meal_data and isinstance(self.current_meal_data, dict):
-            for key in ("calories", "protein", "carbs", "fat"):
-                try:
-                    totals[key] = float(self.current_meal_data.get(key, 0) or 0)
-                except (TypeError, ValueError):
-                    totals[key] = 0.0
-        return totals
-
     def _progress_color(self, today_total, goal):
         if goal <= 0:
             return "#c62828"
@@ -105,9 +95,8 @@ class CalorieTrackerApp(ctk.CTk):
 
     def _update_goal_progress_ui(self):
         goal = float(self.goal_calories_var.get() or 0)
-        saved = self._today_saved_totals()
-        preview = self._current_preview_totals()
-        totals = {k: saved[k] + preview[k] for k in ("calories", "protein", "carbs", "fat")}
+        # Day totals only include meals already saved to the log (not current preview).
+        totals = self._today_saved_totals()
         today_total = totals["calories"]
 
         color = self._progress_color(today_total, goal)
@@ -196,29 +185,118 @@ class CalorieTrackerApp(ctk.CTk):
         finally:
             self._goal_sync_lock = False
 
+    def compute_totals_from_ingredients(self, ingredients_list):
+        """Sum calories/macros from USDA data for each ingredient row (source of truth)."""
+        total_data = {"calories": 0.0, "protein": 0.0, "carbs": 0.0, "fat": 0.0}
+        if not isinstance(ingredients_list, list):
+            return total_data
+        for entry in ingredients_list:
+            name = entry.get("item", "unknown food")
+            try:
+                weight = float(entry.get("weight_g", 0) or 0)
+            except (TypeError, ValueError):
+                weight = 0.0
+            raw_nutrients = self.get_usda_data(name)
+            scaler = weight / 100.0
+            total_data["calories"] += round(raw_nutrients.get("kcal", 0) * scaler, 2)
+            total_data["protein"] += round(raw_nutrients.get("pro", 0) * scaler, 2)
+            total_data["carbs"] += round(raw_nutrients.get("cho", 0) * scaler, 2)
+            total_data["fat"] += round(raw_nutrients.get("fat", 0) * scaler, 2)
+        return total_data
+
+    def _apply_preview_totals(self, data):
+        """Update only the calorie/macro header from computed totals."""
+        cals = data.get("calories", 0)
+        self._preview_calorie_value.configure(text=str(int(round(cals))))
+        p, c_, f = data.get("protein", 0), data.get("carbs", 0), data.get("fat", 0)
+        self._preview_macro_row.configure(
+            text=f"Protein {p:.1f} g   ·   Carbs {c_:.1f} g   ·   Fat {f:.1f} g"
+        )
+
+    def _recalculate_meal_from_ingredients(self):
+        """Recompute current_meal_data from self.current_ingredients and refresh header."""
+        self.current_meal_data = self.compute_totals_from_ingredients(self.current_ingredients)
+        self._apply_preview_totals(self.current_meal_data)
+        self._update_goal_progress_ui()
+
     def _clear_ingredient_rows(self):
         for w in self._preview_ingredients_frame.winfo_children():
             w.destroy()
 
-    def _add_ingredient_row(self, item, weight_g, correction=None):
+    def _add_ingredient_row_editable(self, index):
+        ing = self.current_ingredients[index] if index < len(self.current_ingredients) else {}
         row = ctk.CTkFrame(self._preview_ingredients_frame, fg_color="transparent")
         row.pack(fill="x", pady=2)
-        corr = (correction or "none")
-        line = f"{item}  ·  {weight_g} g"
-        ctk.CTkLabel(
-            row,
-            text=line,
-            font=("Arial", 13),
-            anchor="w",
-        ).pack(side="left", fill="x", expand=True)
-        if corr != "none":
+
+        name_entry = ctk.CTkEntry(row, width=200, font=("Arial", 13))
+        name_entry.insert(0, str(ing.get("item", "")))
+        name_entry.pack(side="left", padx=(0, 8))
+
+        ctk.CTkLabel(row, text="g", font=("Arial", 12)).pack(side="left")
+        weight_entry = ctk.CTkEntry(row, width=64, justify="right", font=("Arial", 13))
+        try:
+            wg = ing.get("weight_g", 0)
+            weight_entry.insert(0, f"{float(wg):.1f}")
+        except (TypeError, ValueError):
+            weight_entry.insert(0, "0.0")
+        weight_entry.pack(side="left", padx=(4, 8))
+
+        corr = ing.get("correction")
+        if corr and str(corr).lower() != "none":
             ctk.CTkLabel(
                 row,
                 text=f"({corr})",
                 font=("Arial", 11),
                 text_color="gray60",
                 anchor="e",
-            ).pack(side="right")
+            ).pack(side="left", fill="x", expand=True)
+
+        def commit(event=None):
+            item = name_entry.get().strip() or "unknown food"
+            try:
+                wg = float(weight_entry.get().strip().replace(",", "."))
+            except ValueError:
+                wg = float(self.current_ingredients[index].get("weight_g", 0) or 0)
+                weight_entry.delete(0, "end")
+                weight_entry.insert(0, f"{wg:.1f}")
+            self.current_ingredients[index]["item"] = item
+            self.current_ingredients[index]["weight_g"] = round(wg, 1)
+            self._recalculate_meal_from_ingredients()
+
+        name_entry.bind("<FocusOut>", commit)
+        name_entry.bind("<Return>", commit)
+        weight_entry.bind("<FocusOut>", commit)
+        weight_entry.bind("<Return>", commit)
+
+        def remove_row():
+            if 0 <= index < len(self.current_ingredients):
+                self.current_ingredients.pop(index)
+                self._rebuild_editable_ingredient_rows()
+                self._recalculate_meal_from_ingredients()
+
+        ctk.CTkButton(
+            row,
+            text="✕",
+            width=28,
+            height=24,
+            fg_color=("gray75", "gray35"),
+            hover_color=("gray65", "gray45"),
+            font=("Arial", 12),
+            command=remove_row,
+        ).pack(side="right")
+
+    def _rebuild_editable_ingredient_rows(self):
+        self._clear_ingredient_rows()
+        if not self.current_ingredients:
+            ctk.CTkLabel(
+                self._preview_ingredients_frame,
+                text="No ingredients yet. Record again or add items.",
+                font=("Arial", 12),
+                text_color="gray60",
+            ).pack(anchor="w", pady=4)
+            return
+        for i in range(len(self.current_ingredients)):
+            self._add_ingredient_row_editable(i)
 
     def _meal_card(self, parent, data, ingredients, timestamp=None):
         """One rounded card: same info hierarchy as preview (compact)."""
@@ -651,38 +729,14 @@ class CalorieTrackerApp(ctk.CTk):
 
             # 2. LLM Interpretation (Returns list of dicts)
             ingredients_list = self.query_llm_for_ingredients(user_text)
-            self.current_ingredients = ingredients_list
+            self.current_ingredients = (
+                ingredients_list if isinstance(ingredients_list, list) else []
+            )
 
-            # 3. Calculation Reset
-            total_data = {"calories": 0, "protein": 0, "carbs": 0, "fat": 0}
-            
-            # We check if ingredients_list is actually a list
-            if isinstance(ingredients_list, list):
-                for entry in ingredients_list:
-                    # Get name and weight, defaulting to 0 if missing
-                    name = entry.get('item', 'unknown food')
-                    weight = entry.get('weight_g', 0)
-                    
-                    # Fetch data from USDA (returns dict per 100g)
-                    raw_nutrients = self.get_usda_data(name)
-                    
-                    # Math: (Nutrient / 100) * User Weight
-                    scaler = float(weight) / 100.0
-                    
-                    total_data["calories"] += round(raw_nutrients.get('kcal', 0) * scaler, 2)
-                    total_data["protein"] += round(raw_nutrients.get('pro', 0) * scaler, 2)
-                    total_data["carbs"] += round(raw_nutrients.get('cho', 0) * scaler, 2)
-                    total_data["fat"] += round(raw_nutrients.get('fat', 0) * scaler, 2)
-                    
-                    print(f"Adding {name}: {weight}g -> {round(raw_nutrients.get('kcal', 0) * scaler)} kcal")
-
-            # 4. Update UI
-            self.after(0, lambda: self.update_log_preview(total_data, ingredients_list))
+            # 3. Totals are always derived from the ingredients list (see compute_totals_from_ingredients)
+            self.after(0, self.update_log_preview)
             self.after(0, lambda: self.save_btn.configure(state="normal"))
             self.after(0, lambda: self.status_label.configure(text="Update received."))
-
-            # Update the global meal data for the Save button
-            self.current_meal_data = total_data 
             
             # Check for "Done" to auto-save
             if "done" in user_text.lower():
@@ -785,39 +839,16 @@ class CalorieTrackerApp(ctk.CTk):
         except:
             return default
 
-    def update_log_preview(self, data, raw_ingredients):
-        """
-        data: the dict with calories/macros (USDA totals)
-        raw_ingredients: the list of dicts returned by the LLM
-        """
-        cals = data.get("calories", 0)
-        self._preview_calorie_value.configure(text=str(int(round(cals))))
-        p, c_, f = data.get("protein", 0), data.get("carbs", 0), data.get("fat", 0)
-        self._preview_macro_row.configure(
-            text=f"Protein {p:.1f} g   ·   Carbs {c_:.1f} g   ·   Fat {f:.1f} g"
-        )
-
-        self._clear_ingredient_rows()
-        if not raw_ingredients:
-            ctk.CTkLabel(
-                self._preview_ingredients_frame,
-                text="No ingredients parsed.",
-                font=("Arial", 12),
-                text_color="gray60",
-            ).pack(anchor="w", pady=4)
-        else:
-            for ing in raw_ingredients:
-                self._add_ingredient_row(
-                    ing.get("item", "unknown"),
-                    ing.get("weight_g", 0),
-                    ing.get("correction"),
-                )
+    def update_log_preview(self):
+        """Recompute preview from self.current_ingredients and refresh editable rows."""
+        self.current_meal_data = self.compute_totals_from_ingredients(self.current_ingredients)
+        self._apply_preview_totals(self.current_meal_data)
+        self._rebuild_editable_ingredient_rows()
         self._update_goal_progress_ui()
 
 
     def save_meal(self):
-        # Use the logger file to handle the heavy lifting
-        # This will now find self.current_ingredients because it's in __init__
+        self.current_meal_data = self.compute_totals_from_ingredients(self.current_ingredients)
         success = self.db.save_to_log(self.current_meal_data, self.current_ingredients)
 
         if success:
